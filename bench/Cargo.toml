@@ -10,14 +10,14 @@ publish = false
 
 [features]
 default = ["corevm"]
-corevm = []
-qoi = ["dep:qoi"]
+corevm = ["dep:corevm-codec"]
+qoi = ["dep:qoi", "dep:corevm-codec"]
 av1 = ["dep:rav1e"]
 
 [lints]
 workspace = true
 
 [dependencies]
-corevm-codec = { workspace = true, features = ["std", "stats"] }
+corevm-codec = { workspace = true, features = ["std", "stats"], optional = true }
 qoi = { version = "0.4.1", optional = true }
 rav1e = { version = "0.7.1", default-features = false, features = ["asm"], optional = true }
