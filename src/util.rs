@@ -16,28 +16,6 @@ impl ToUsize for u64 {
     }
 }
 
-macro_rules! errors {
-    ($(($error: ident $description: literal))+) => {
-        $(
-            #[doc = $description]
-            #[derive(Debug)]
-            pub struct $error;
-
-            #[cfg(feature = "std")]
-            impl std::error::Error for $error {}
-
-            #[cfg(feature = "std")]
-            impl core::fmt::Display for $error {
-                fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                    f.write_str($description)
-                }
-            }
-        )+
-    };
-}
-
-pub(crate) use errors;
-
 #[cfg(all(feature = "stats", feature = "std"))]
 pub struct Timer {
     pub start: std::time::Instant,

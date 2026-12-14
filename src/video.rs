@@ -1,11 +1,11 @@
 //! Video codec.
 
 use crate::{
-    Input, Output, errors, rans,
+    Input, OutOfMemory, Output, errors, errors_enum, rans,
     rans::{WordBuffer, WordStack},
     timer_finish, timer_start,
 };
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 use core::num::NonZero;
 use jam_codec::{Compact, Decode, Encode};
 
@@ -107,7 +107,7 @@ enum RawVideoFrameFormat {
 /// let height = width;
 /// let mut output = Vec::new();
 /// let config = video::Config::default();
-/// let mut encoder = video::Encoder::new(width, height, config);
+/// let mut encoder = video::Encoder::new(width, height, config).unwrap();
 /// encoder.start(&mut output);
 /// encoder.write_rgb888_frame(&rgb_frame, &mut output);
 /// encoder.finish(&mut output);
@@ -124,15 +124,19 @@ pub struct Encoder {
 
 impl Encoder {
     /// Creates new encoder with the provided width, height, and configuration.
-    pub fn new(width: NonZero<u16>, height: NonZero<u16>, config: Config) -> Self {
+    pub fn new(
+        width: NonZero<u16>,
+        height: NonZero<u16>,
+        config: Config,
+    ) -> Result<Self, OutOfMemory> {
         let quant = config.quantization_level.min(MAX_QUANTIZATION_LEVEL);
-        let frame = YuvFrame::new(width, height, config.chroma_subsampling, config.raw);
+        let frame = YuvFrame::new(width, height, config.chroma_subsampling, config.raw)?;
         let words = if config.raw {
             WordStack::default()
         } else {
-            WordStack::with_capacity(8 * 1024)
+            WordStack::with_capacity(8 * 1024)?
         };
-        Self {
+        Ok(Self {
             width,
             height,
             quant,
@@ -140,11 +144,34 @@ impl Encoder {
             words,
             header: Vec::new(),
             entropy_encoder: entropy::Encoder::default(),
+        })
+    }
+
+    /// Returns video frame width.
+    pub fn width(&self) -> NonZero<u16> {
+        self.width
+    }
+
+    /// Returns video frame height.
+    pub fn height(&self) -> NonZero<u16> {
+        self.height
+    }
+
+    /// Returns video codec configuration.
+    pub fn config(&self) -> Config {
+        Config {
+            quantization_level: self.quant,
+            chroma_subsampling: self.frame.chroma_subsampling(),
+            raw: self.frame.raw(),
         }
     }
 
     /// Encode RGB888 frame and append the resulting bytes to the output.
-    pub fn write_rgb888_frame(&mut self, rgb_frame: &[u8], output: &mut impl Output) -> Stats {
+    pub fn write_rgb888_frame(
+        &mut self,
+        rgb_frame: &[u8],
+        output: &mut impl Output,
+    ) -> Result<Stats, OutOfMemory> {
         assert_eq!(
             usize::from(self.width.get()) * usize::from(self.height.get()) * 3,
             rgb_frame.len()
@@ -152,7 +179,7 @@ impl Encoder {
         if self.frame.raw() {
             RawVideoFrameFormat::Rgb888.encode_to(output);
             output.write(rgb_frame);
-            return Stats::default();
+            return Ok(Stats::default());
         }
         self.frame
             .load_pixels(rgb_frame.as_chunks::<3>().0, self.width, |rgb| {
@@ -170,7 +197,7 @@ impl Encoder {
         &mut self,
         indexed_rgb_frame: &[u8],
         output: &mut impl Output,
-    ) -> Stats {
+    ) -> Result<Stats, OutOfMemory> {
         assert_eq!(
             usize::from(self.width.get()) * usize::from(self.height.get()) + 3 * 256,
             indexed_rgb_frame.len()
@@ -178,7 +205,7 @@ impl Encoder {
         if self.frame.raw() {
             RawVideoFrameFormat::Rgb888Indexed8.encode_to(output);
             output.write(indexed_rgb_frame);
-            return Stats::default();
+            return Ok(Stats::default());
         }
         let (palette, indices) = indexed_rgb_frame.split_at(3 * 256);
         let palette = YuvPalette::new(
@@ -199,7 +226,7 @@ impl Encoder {
     /// A frame contains the Y, U and V plane headers, followed by the rANS
     /// words of the Y, U and V planes. Placing all words after the headers
     /// lets the decoder read them with a single `Input::read` call.
-    fn write_frame(&mut self, output: &mut impl Output) -> Stats {
+    fn write_frame(&mut self, output: &mut impl Output) -> Result<Stats, OutOfMemory> {
         let (uv_width, uv_height) = (self.frame.uv_width(), self.frame.uv_height());
         let (y, u, v) = self.frame.as_mut_slices();
         let t_transform = timer_start!();
@@ -215,19 +242,19 @@ impl Encoder {
             &mut self.entropy_encoder,
             &mut self.words,
             &mut self.header,
-        );
+        )?;
         let u_stats = entropy::encode(
             u,
             &mut self.entropy_encoder,
             &mut self.words,
             &mut self.header,
-        );
+        )?;
         let v_stats = entropy::encode(
             v,
             &mut self.entropy_encoder,
             &mut self.words,
             &mut self.header,
-        );
+        )?;
         timer_finish!(t_entropy);
         let stats = Stats {
             y: y_stats,
@@ -243,7 +270,7 @@ impl Encoder {
         };
         output.write(&self.header);
         output.write(self.words.as_bytes());
-        stats
+        Ok(stats)
     }
 
     /// Write stream header.
@@ -278,13 +305,13 @@ impl Encoder {
     ///
     /// Note that the output needs to be truncated manually when you restore the
     /// state from a checkpoint.
-    pub fn checkpoint(&self) -> EncoderCheckpoint {
-        EncoderCheckpoint(Checkpoint::new(
+    pub fn checkpoint(&self) -> Result<EncoderCheckpoint, OutOfMemory> {
+        Ok(EncoderCheckpoint(Checkpoint::new(
             self.width,
             self.height,
             self.quant,
             &self.frame,
-        ))
+        )?))
     }
 
     /// Restore video encoder state from a checkpoint created by
@@ -314,15 +341,20 @@ struct Checkpoint {
 }
 
 impl Checkpoint {
-    fn new(width: NonZero<u16>, height: NonZero<u16>, quant: u8, frame: &YuvFrame) -> Self {
-        Self {
+    fn new(
+        width: NonZero<u16>,
+        height: NonZero<u16>,
+        quant: u8,
+        frame: &YuvFrame,
+    ) -> Result<Self, OutOfMemory> {
+        Ok(Self {
             width,
             height,
             quant,
             raw: frame.raw(),
             chroma_subsampling: frame.chroma_subsampling(),
-            previous_values: frame.previous_values(),
-        }
+            previous_values: frame.previous_values()?,
+        })
     }
 
     fn restore(self, width: NonZero<u16>, height: NonZero<u16>, quant: u8, frame: &mut YuvFrame) {
@@ -337,14 +369,58 @@ impl Checkpoint {
     }
 }
 
+errors_enum! {
+    Error "Video codec error"
+    (InvalidVideoStream)
+    (OutOfMemory)
+}
+
 errors! {
     (InvalidVideoStream "Invalid video stream")
+}
+
+#[doc(hidden)]
+impl From<alloc::collections::TryReserveError> for OutOfMemory {
+    fn from(_: alloc::collections::TryReserveError) -> OutOfMemory {
+        OutOfMemory
+    }
+}
+
+#[doc(hidden)]
+impl From<alloc::collections::TryReserveError> for Error {
+    fn from(_: alloc::collections::TryReserveError) -> Error {
+        Error::OutOfMemory
+    }
+}
+
+#[doc(hidden)]
+impl From<jam_codec::Error> for Error {
+    fn from(_: jam_codec::Error) -> Self {
+        Error::InvalidVideoStream
+    }
 }
 
 #[doc(hidden)]
 impl From<rans::InvalidRansStream> for InvalidVideoStream {
     fn from(_: rans::InvalidRansStream) -> Self {
         InvalidVideoStream
+    }
+}
+
+#[doc(hidden)]
+impl From<rans::Error> for Error {
+    fn from(e: rans::Error) -> Self {
+        match e {
+            rans::Error::InvalidRansStream => Self::InvalidVideoStream,
+            rans::Error::OutOfMemory => Self::OutOfMemory,
+        }
+    }
+}
+
+#[doc(hidden)]
+impl From<entropy::InvalidEntropyStream> for Error {
+    fn from(_: entropy::InvalidEntropyStream) -> Self {
+        Error::InvalidVideoStream
     }
 }
 
@@ -374,33 +450,33 @@ pub struct Decoder {
 
 impl Decoder {
     /// Create new decoder from the provided input.
-    pub fn new(input: &mut impl Input) -> Result<Self, InvalidVideoStream> {
+    pub fn new(input: &mut impl Input) -> Result<Self, Error> {
         let Compact(width) = Compact::<u16>::decode(input).map_err(|_| InvalidVideoStream)?;
         let Compact(height) = Compact::<u16>::decode(input).map_err(|_| InvalidVideoStream)?;
         let config = u8::decode(input).map_err(|_| InvalidVideoStream)?;
         let quant = config & 0b1111;
         if quant > MAX_QUANTIZATION_LEVEL {
-            return Err(InvalidVideoStream);
+            return Err(Error::InvalidVideoStream);
         }
         let chroma_subsampling = match (config >> QUANTIZATION_LEVEL_BITS) & 1 {
             0 => false,
             1 => true,
-            _ => return Err(InvalidVideoStream),
+            _ => return Err(Error::InvalidVideoStream),
         };
         let raw = match (config >> (QUANTIZATION_LEVEL_BITS + 1)) & 1 {
             0 => false,
             1 => true,
-            _ => return Err(InvalidVideoStream),
+            _ => return Err(Error::InvalidVideoStream),
         };
         let width = NonZero::new(width).ok_or(InvalidVideoStream)?;
         let height = NonZero::new(height).ok_or(InvalidVideoStream)?;
-        let frame = YuvFrame::new(width, height, chroma_subsampling, raw);
+        let frame = YuvFrame::new(width, height, chroma_subsampling, raw)?;
         Ok(Self {
             width,
             height,
             quant,
             frame,
-            rans_tables: entropy::Tables::default(),
+            rans_tables: entropy::Tables::new()?,
             words: WordBuffer::default(),
         })
     }
@@ -415,12 +491,21 @@ impl Decoder {
         self.height
     }
 
+    /// Returns video codec configuration.
+    pub fn config(&self) -> Config {
+        Config {
+            quantization_level: self.quant,
+            chroma_subsampling: self.frame.chroma_subsampling(),
+            raw: self.frame.raw(),
+        }
+    }
+
     /// Decode next frame as RGB888.
     pub fn read_rgb888_frame(
         &mut self,
         input: &mut impl Input,
         rgb_frame: &mut [u8],
-    ) -> Result<(), InvalidVideoStream> {
+    ) -> Result<(), Error> {
         assert_eq!(
             usize::from(self.width.get()) * usize::from(self.height.get()) * 3,
             rgb_frame.len()
@@ -441,13 +526,15 @@ impl Decoder {
         &mut self,
         input: &mut impl Input,
         rgb_frame: &mut [u8],
-    ) -> Result<(), InvalidVideoStream> {
+    ) -> Result<(), Error> {
         let format = RawVideoFrameFormat::decode(input)?;
         match format {
             RawVideoFrameFormat::Rgb888Indexed8 => {
                 let palette_len = 256 * 3;
                 let indices_len = usize::from(self.width.get()) * usize::from(self.height.get());
-                let mut indexed_rgb = vec![0_u8; palette_len + indices_len];
+                let mut indexed_rgb = Vec::new();
+                indexed_rgb.try_reserve_exact(palette_len + indices_len)?;
+                indexed_rgb.resize(palette_len + indices_len, 0_u8);
                 input.read(&mut indexed_rgb[..])?;
                 let (palette, indices) = indexed_rgb.split_at(palette_len);
                 for (i, rgb) in indices
@@ -471,7 +558,7 @@ impl Decoder {
         &mut self,
         input: &mut impl Input,
         rgba_frame: &mut [u8],
-    ) -> Result<(), InvalidVideoStream> {
+    ) -> Result<(), Error> {
         assert_eq!(
             usize::from(self.width.get()) * usize::from(self.height.get()) * 4,
             rgba_frame.len()
@@ -492,13 +579,15 @@ impl Decoder {
         &mut self,
         input: &mut impl Input,
         rgba_frame: &mut [u8],
-    ) -> Result<(), InvalidVideoStream> {
+    ) -> Result<(), Error> {
         let format = RawVideoFrameFormat::decode(input)?;
         match format {
             RawVideoFrameFormat::Rgb888Indexed8 => {
                 let palette_len = 256 * 3;
                 let indices_len = usize::from(self.width.get()) * usize::from(self.height.get());
-                let mut indexed_rgb = vec![0_u8; palette_len + indices_len];
+                let mut indexed_rgb = Vec::new();
+                indexed_rgb.try_reserve_exact(palette_len + indices_len)?;
+                indexed_rgb.resize(palette_len + indices_len, 0_u8);
                 input.read(&mut indexed_rgb[..])?;
                 let (palette, indices) = indexed_rgb.split_at(palette_len);
                 for (i, rgba) in indices
@@ -513,7 +602,9 @@ impl Decoder {
             }
             RawVideoFrameFormat::Rgb888 => {
                 let rgb_len = 3 * usize::from(self.width.get()) * usize::from(self.height.get());
-                let mut rgb_frame = vec![0_u8; rgb_len];
+                let mut rgb_frame = Vec::new();
+                rgb_frame.try_reserve_exact(rgb_len)?;
+                rgb_frame.resize(rgb_len, 0_u8);
                 input.read(&mut rgb_frame[..])?;
                 for (rgb, rgba) in rgb_frame
                     .as_chunks::<3>()
@@ -531,7 +622,7 @@ impl Decoder {
 
     /// Decodes one frame into the YUV samples of `self.frame`. See
     /// [`Encoder::write_frame`] for the frame format.
-    fn read_yuv420p_frame(&mut self, input: &mut impl Input) -> Result<(), InvalidVideoStream> {
+    fn read_yuv420p_frame(&mut self, input: &mut impl Input) -> Result<(), Error> {
         let (uv_width, uv_height) = (self.frame.uv_width(), self.frame.uv_height());
         let (y, u, v) = self.frame.as_mut_slices();
         let y_header = entropy::decode_header(input, y.len())?;
@@ -560,13 +651,13 @@ impl Decoder {
     ///
     /// Note that the input needs to be rewound manually when you restore the
     /// state from a checkpoint.
-    pub fn checkpoint(&self) -> DecoderCheckpoint {
-        DecoderCheckpoint(Checkpoint::new(
+    pub fn checkpoint(&self) -> Result<DecoderCheckpoint, OutOfMemory> {
+        Ok(DecoderCheckpoint(Checkpoint::new(
             self.width,
             self.height,
             self.quant,
             &self.frame,
-        ))
+        )?))
     }
 
     /// Restore video decoder state from a checkpoint created by
@@ -611,7 +702,7 @@ mod tests {
             u: &[i16],
             v: &[i16],
             output: &mut impl Output,
-        ) -> Stats {
+        ) -> Result<Stats, OutOfMemory> {
             let (y0, u0, v0) = self.frame.as_mut_slices();
             for (samples, values) in [(y0, y), (u0, u), (v0, v)] {
                 for (sample, value) in samples.iter_mut().zip(values) {
@@ -641,10 +732,11 @@ mod tests {
             NonZero::new(2).unwrap(),
             NonZero::new(2).unwrap(),
             Config::no_quantization(),
-        );
+        )
+        .unwrap();
         encoder.start(&mut output);
         for [y, u, v] in frames {
-            encoder.write_yuv420p_frame(y, u, v, &mut output);
+            encoder.write_yuv420p_frame(y, u, v, &mut output).unwrap();
         }
         encoder.finish(&mut output);
         let mut decoder_input = &output[..];
@@ -684,13 +776,13 @@ mod tests {
             let height = NonZero::new(height).unwrap();
             let (y_len, uv_len, ..) = yuv420p_dimensions(width, height);
             let mut output = Vec::new();
-            let mut encoder = Encoder::new(width, height, Config::no_quantization());
+            let mut encoder = Encoder::new(width, height, Config::no_quantization()).unwrap();
             encoder.start(&mut output);
             for frame in frames.iter() {
                 let frame: Vec<i16> = frame.iter().copied().map(i16::from).collect();
                 let (y, uv) = frame.split_at(y_len.to_usize());
                 let (u, v) = uv.split_at(uv_len.to_usize());
-                encoder.write_yuv420p_frame(y, u, v, &mut output);
+                encoder.write_yuv420p_frame(y, u, v, &mut output).unwrap();
             }
             encoder.finish(&mut output);
             let mut decoder_input = &output[..];
@@ -742,11 +834,11 @@ mod tests {
             let width = NonZero::new(width).unwrap();
             let height = NonZero::new(height).unwrap();
             let mut output = Vec::new();
-            let mut encoder = Encoder::new(width, height, config);
+            let mut encoder = Encoder::new(width, height, config).unwrap();
             encoder.start(&mut output);
             let header_len = output.len();
             for frame in frames.iter() {
-                encoder.write_rgb888_frame(frame, &mut output);
+                encoder.write_rgb888_frame(frame, &mut output).unwrap();
             }
             for (index, byte) in corruptions {
                 let index = header_len + index.index(output.len() - header_len);
@@ -780,8 +872,8 @@ mod tests {
                 chroma_subsampling,
                 raw: false,
             };
-            let mut indexed_encoder = Encoder::new(width, height, config());
-            let mut rgb_encoder = Encoder::new(width, height, config());
+            let mut indexed_encoder = Encoder::new(width, height, config()).unwrap();
+            let mut rgb_encoder = Encoder::new(width, height, config()).unwrap();
             let mut indexed_output = Vec::new();
             let mut rgb_output = Vec::new();
             for indices in index_frames {
@@ -790,8 +882,8 @@ mod tests {
                     .iter()
                     .flat_map(|index| palette[3 * usize::from(*index)..][..3].iter().copied())
                     .collect();
-                indexed_encoder.write_rgb888_indexed8_frame(&indexed_frame, &mut indexed_output);
-                rgb_encoder.write_rgb888_frame(&rgb_frame, &mut rgb_output);
+                indexed_encoder.write_rgb888_indexed8_frame(&indexed_frame, &mut indexed_output).unwrap();
+                rgb_encoder.write_rgb888_frame(&rgb_frame, &mut rgb_output).unwrap();
             }
             assert_eq!(rgb_output, indexed_output);
         });
@@ -803,10 +895,10 @@ mod tests {
             let width = NonZero::new(width).unwrap();
             let height = NonZero::new(height).unwrap();
             let mut output = Vec::new();
-            let mut encoder = Encoder::new(width, height, Config::default_lossless());
+            let mut encoder = Encoder::new(width, height, Config::default_lossless()).unwrap();
             encoder.start(&mut output);
             for frame in frames.iter() {
-                encoder.write_rgb888_frame(frame, &mut output);
+                encoder.write_rgb888_frame(frame, &mut output).unwrap();
             }
             encoder.finish(&mut output);
             let mut decoder_input = &output[..];
@@ -825,10 +917,10 @@ mod tests {
             let width = NonZero::new(width).unwrap();
             let height = NonZero::new(height).unwrap();
             let mut output = Vec::new();
-            let mut encoder = Encoder::new(width, height, Config::default_raw());
+            let mut encoder = Encoder::new(width, height, Config::default_raw()).unwrap();
             encoder.start(&mut output);
             for frame in frames.iter() {
-                encoder.write_rgb888_frame(frame, &mut output);
+                encoder.write_rgb888_frame(frame, &mut output).unwrap();
             }
             encoder.finish(&mut output);
             let mut decoder_input = &output[..];
@@ -864,21 +956,21 @@ mod tests {
             let mut output = Vec::new();
             let mut checkpoint = None;
             let mut output_len = 0;
-            let mut encoder = Encoder::new(width, height, config);
+            let mut encoder = Encoder::new(width, height, config).unwrap();
             encoder.start(&mut output);
             for (i, frame) in frames.iter().enumerate() {
                 if i == checkpoint_at {
-                    checkpoint = Some(encoder.checkpoint());
+                    checkpoint = Some(encoder.checkpoint().unwrap());
                     output_len = output.len();
                 }
-                encoder.write_rgb888_frame(frame, &mut output);
+                encoder.write_rgb888_frame(frame, &mut output).unwrap();
             }
             let original_output = output.clone();
             // Restart from the checkpoint.
             encoder.restore_from(checkpoint.unwrap());
             output.truncate(output_len);
             for frame in frames.iter().skip(checkpoint_at) {
-                encoder.write_rgb888_frame(frame, &mut output);
+                encoder.write_rgb888_frame(frame, &mut output).unwrap();
             }
             assert_eq!(original_output, output);
         });
@@ -895,10 +987,10 @@ mod tests {
             let width = NonZero::new(width).unwrap();
             let height = NonZero::new(height).unwrap();
             let mut output = Vec::new();
-            let mut encoder = Encoder::new(width, height, config);
+            let mut encoder = Encoder::new(width, height, config).unwrap();
             encoder.start(&mut output);
             for frame in frames.iter() {
-                encoder.write_rgb888_frame(frame, &mut output);
+                encoder.write_rgb888_frame(frame, &mut output).unwrap();
             }
             encoder.finish(&mut output);
             let mut checkpoint = None;
@@ -908,7 +1000,7 @@ mod tests {
             let mut decoded_frames = Vec::new();
             for i in 0..frames.len() {
                 if i == checkpoint_at {
-                    checkpoint = Some(decoder.checkpoint());
+                    checkpoint = Some(decoder.checkpoint().unwrap());
                     decoder_input_checkpoint = decoder_input;
                 }
                 let mut decoded_frame = vec![0_u8; usize::from(width.get()) * usize::from(height.get()) * 3];

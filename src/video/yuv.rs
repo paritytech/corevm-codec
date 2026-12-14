@@ -1,3 +1,4 @@
+use crate::OutOfMemory;
 use crate::video::Sample;
 use alloc::vec::Vec;
 use core::num::NonZero;
@@ -21,14 +22,14 @@ impl YuvFrame {
         height: NonZero<u16>,
         chroma_subsampling: bool,
         raw: bool,
-    ) -> Self {
+    ) -> Result<Self, OutOfMemory> {
         if raw {
-            return Self::Dummy(DummyFrame::new(chroma_subsampling));
+            return Ok(Self::Dummy(DummyFrame::new(chroma_subsampling)));
         }
         if chroma_subsampling {
-            Self::Yuv420p(Yuv420pFrame::new(width, height))
+            Ok(Self::Yuv420p(Yuv420pFrame::new(width, height)?))
         } else {
-            Self::Yuv444p(Yuv444pFrame::new(width, height))
+            Ok(Self::Yuv444p(Yuv444pFrame::new(width, height)?))
         }
     }
 
@@ -73,11 +74,11 @@ impl YuvFrame {
         }
     }
 
-    pub fn previous_values(&self) -> Vec<i16> {
+    pub fn previous_values(&self) -> Result<Vec<i16>, OutOfMemory> {
         match self {
             Self::Yuv420p(frame) => previous_values(frame.as_slices()),
             Self::Yuv444p(frame) => previous_values(frame.as_slices()),
-            Self::Dummy(..) => Vec::new(),
+            Self::Dummy(..) => Ok(Vec::new()),
         }
     }
 
@@ -133,12 +134,11 @@ impl YuvFrame {
     }
 }
 
-fn previous_values((y, u, v): (&[Sample], &[Sample], &[Sample])) -> Vec<i16> {
-    y.iter()
-        .chain(u)
-        .chain(v)
-        .map(|sample| sample.previous)
-        .collect()
+fn previous_values((y, u, v): (&[Sample], &[Sample], &[Sample])) -> Result<Vec<i16>, OutOfMemory> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(y.len() + u.len() + v.len())?;
+    values.extend(y.iter().chain(u).chain(v).map(|sample| sample.previous));
+    Ok(values)
 }
 
 /// YUV values of a 256-color palette with 16 bits per component in one `u64`

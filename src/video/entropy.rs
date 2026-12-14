@@ -8,7 +8,7 @@
 //! coefficients that were 0 in the previous frame, context 1 for all others.
 
 use crate::{
-    errors,
+    OutOfMemory, errors,
     rans::{self, DecoderTables, FrequencyTable, Stats, StreamHeader, WordReader, WordStack},
     video::{
         Sample,
@@ -97,8 +97,12 @@ fn symbol_counts(input: &[PackedSample]) -> [[u32; rans::NUM_FREQS]; CONTEXT_COU
 }
 
 #[inline(never)]
-fn push_samples(encoder: &mut Encoder, input: &[PackedSample], words: &mut WordStack) {
-    encoder.push_all(input, words, context_and_symbol);
+fn push_samples(
+    encoder: &mut Encoder,
+    input: &[PackedSample],
+    words: &mut WordStack,
+) -> Result<(), OutOfMemory> {
+    encoder.push_all(input, words, context_and_symbol)
 }
 
 /// Fast path for the common case of a plane without escapes. It is the loop of
@@ -124,27 +128,29 @@ pub fn encode(
     encoder: &mut Encoder,
     words: &mut WordStack,
     header: &mut Vec<u8>,
-) -> Stats {
+) -> Result<Stats, OutOfMemory> {
     assert!(input.len() <= rans::MAX_INPUT_LEN);
     let packed_input = PackedSample::slice(input);
     let counts = symbol_counts(packed_input);
     // Escapes are rare, so collect them in a second pass only if there are any.
-    let escapes = if counts
+    let escape_count = counts
         .iter()
-        .any(|counts| counts[usize::from(ESCAPE_SYMBOL)] != 0)
-    {
-        input
-            .iter()
-            .map(|sample| zigzag(sample.current))
-            .filter(|zigzag| *zigzag >= u16::from(ESCAPE_SYMBOL))
-            .collect()
-    } else {
-        Vec::new()
-    };
+        .filter(|counts| counts[usize::from(ESCAPE_SYMBOL)] != 0)
+        .count();
+    let mut escapes = Vec::new();
+    if escape_count != 0 {
+        escapes.try_reserve_exact(escape_count)?;
+        escapes.extend(
+            input
+                .iter()
+                .map(|sample| zigzag(sample.current))
+                .filter(|zigzag| *zigzag >= u16::from(ESCAPE_SYMBOL)),
+        );
+    }
     let tables = counts.map(FrequencyTable::new);
     encoder.reset(&tables);
     let words_start = words.len();
-    push_samples(encoder, packed_input, words);
+    push_samples(encoder, packed_input, words)?;
     #[cfg(feature = "stats")]
     let num_freqs = tables.iter().map(FrequencyTable::len).sum::<usize>() as u32;
     let header_start = header.len();
@@ -153,15 +159,15 @@ pub fn encode(
     #[cfg(not(feature = "stats"))]
     {
         let _ = (words_start, header_start);
-        Stats
+        Ok(Stats)
     }
     #[cfg(feature = "stats")]
-    Stats {
+    Ok(Stats {
         data_len: (size_of::<rans::Word>() * (words.len() - words_start)) as u64,
         header_len: (header.len() - header_start) as u32,
         num_freqs,
         count: 1,
-    }
+    })
 }
 
 impl PlaneHeader {
@@ -266,7 +272,8 @@ mod tests {
             &mut Encoder::default(),
             &mut words,
             &mut header,
-        );
+        )
+        .unwrap();
         let header = decode_header(&mut &header[..], deltas.len()).unwrap();
         let mut buffer = WordBuffer::default();
         buffer
@@ -292,7 +299,7 @@ mod tests {
             header,
             &mut buffer.reader(),
             &mut decoder_samples,
-            &mut Tables::default(),
+            &mut Tables::new().unwrap(),
         )?;
         Ok(currents(&decoder_samples))
     }

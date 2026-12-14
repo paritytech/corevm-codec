@@ -17,6 +17,9 @@ jam-codec.workspace = true
 js-sys = "0.3.91"
 wasm-bindgen = "0.2.114"
 
+[lints]
+workspace = true
+
 [package.metadata.wasm-pack.profile.release]
 # https://github.com/drager/wasm-pack/issues/1441#issuecomment-2886461752
 wasm-opt = ["-O", "--enable-bulk-memory"]

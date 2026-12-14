@@ -9,8 +9,10 @@
 //! The hot loops avoid divisions and data-dependent branches, because both are
 //! expensive under PolkaVM gas metering.
 
+use crate::OutOfMemory;
 use crate::errors;
-use alloc::{boxed::Box, vec, vec::Vec};
+use crate::errors_enum;
+use alloc::{boxed::Box, vec::Vec};
 use jam_codec::{Compact, Decode, Encode};
 
 mod bitset;
@@ -314,27 +316,34 @@ impl<const TABLES: usize> Encoder<TABLES> {
         items: &[T],
         words: &mut WordStack,
         symbol: impl Fn(&T) -> (usize, u8),
-    ) {
+    ) -> Result<(), OutOfMemory> {
         let (pairs, last) = items.as_chunks::<2>();
         words.write_window(|window| {
             if let [item] = last {
                 self.push(symbol(item), window);
             }
-        });
+        })?;
         for window_pairs in pairs.rchunks(WINDOW_LEN / 2) {
             words.write_window(|window| {
                 for [item0, item1] in window_pairs.iter().rev() {
                     self.push(symbol(item1), window);
                     self.push(symbol(item0), window);
                 }
-            });
+            })?;
         }
+        Ok(())
     }
 
     /// Returns the final state, which is always less than `2^32`.
     pub fn state(&self) -> u32 {
         self.state as u32
     }
+}
+
+errors_enum! {
+    Error "rANS stream error"
+    (InvalidRansStream)
+    (OutOfMemory)
 }
 
 errors! {
@@ -345,6 +354,13 @@ errors! {
 impl From<jam_codec::Error> for InvalidRansStream {
     fn from(_: jam_codec::Error) -> InvalidRansStream {
         InvalidRansStream
+    }
+}
+
+#[doc(hidden)]
+impl From<jam_codec::Error> for Error {
+    fn from(_: jam_codec::Error) -> Self {
+        Error::InvalidRansStream
     }
 }
 
@@ -359,14 +375,17 @@ pub struct DecoderTables<const TABLES: usize> {
     slots: Box<[[u32; SUM_FREQ as usize]; TABLES]>,
 }
 
-impl<const TABLES: usize> Default for DecoderTables<TABLES> {
-    fn default() -> Self {
-        Self {
-            slots: vec![[0; SUM_FREQ as usize]; TABLES]
+impl<const TABLES: usize> DecoderTables<TABLES> {
+    pub fn new() -> Result<Self, OutOfMemory> {
+        let mut slots: Vec<[u32; SUM_FREQ as usize]> = Vec::new();
+        slots.try_reserve_exact(TABLES)?;
+        slots.resize(TABLES, [0; SUM_FREQ as usize]);
+        Ok(Self {
+            slots: slots
                 .into_boxed_slice()
                 .try_into()
                 .expect("invalid table count"),
-        }
+        })
     }
 }
 
@@ -378,10 +397,12 @@ impl<const TABLES: usize> DecoderTables<TABLES> {
                 let frequency = table.freqs[symbol];
                 let (run, rest) = slots.split_at_mut(usize::from(frequency));
                 let mut entry = symbol as u32 | (u32::from(frequency - 1) << SLOT_FREQUENCY_OFFSET);
-                // Fill eight slots per iteration to reduce the number of branches.
+                // Fill eight slots per iteration to reduce the number of
+                // branches.
                 //
-                // For a symbol with frequency `SUM_FREQ`, the last `wrapping_add`
-                // overflows. The overflowed value is never stored in a slot.
+                // For a symbol with frequency `SUM_FREQ`, the last
+                // `wrapping_add` overflows. The overflowed
+                // value is never stored in a slot.
                 let (chunks, remainder) = run.as_chunks_mut::<8>();
                 for chunk in chunks {
                     for slot in chunk {
@@ -477,13 +498,18 @@ impl<'a, const TABLES: usize> Decoder<'a, TABLES> {
     }
 }
 
-pub fn encode(input: &[u8], words: &mut WordStack, header: &mut Vec<u8>) {
+pub fn encode(
+    input: &[u8],
+    words: &mut WordStack,
+    header: &mut Vec<u8>,
+) -> Result<(), OutOfMemory> {
     let tables = [FrequencyTable::new(symbol_frequencies(input))];
     let mut encoder = Encoder::default();
     encoder.reset(&tables);
     let start = words.len();
-    encoder.push_all(input, words, |symbol| (0, *symbol));
+    encoder.push_all(input, words, |symbol| (0, *symbol))?;
     encode_stream_header(encoder.state(), words.len() - start, &tables, header);
+    Ok(())
 }
 
 pub fn decode(
@@ -535,13 +561,14 @@ impl<const TABLES: usize> Decode for StreamHeader<TABLES> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
     use alloc::vec::Vec;
     use proptest::prelude::*;
 
     fn assert_round_trip(input: &[u8]) {
         let mut words = WordStack::default();
         let mut encoded_header = Vec::new();
-        encode(input, &mut words, &mut encoded_header);
+        encode(input, &mut words, &mut encoded_header).unwrap();
         let header = StreamHeader::decode(&mut &encoded_header[..]).unwrap();
         let mut buffer = WordBuffer::default();
         buffer
@@ -552,7 +579,7 @@ mod tests {
             &header,
             &mut buffer.reader(),
             &mut decoded,
-            &mut DecoderTables::default(),
+            &mut DecoderTables::new().unwrap(),
         )
         .unwrap();
         assert_eq!(input, decoded.as_slice());

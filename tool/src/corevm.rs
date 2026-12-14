@@ -19,7 +19,7 @@ pub fn from_quake(
     let mut t_corevm = Duration::ZERO;
     let mut config = video::Config::default();
     config.quantization_level = quantization_level;
-    let mut encoder = video::Encoder::new(width, height, config);
+    let mut encoder = video::Encoder::new(width, height, config)?;
     {
         let mut buf = Vec::new();
         encoder.start(&mut buf);
@@ -62,7 +62,7 @@ pub fn from_quake(
         let rgb = quake::rgb888_indexed8_to_rgb888(&palette, &frame[..]);
         let mut block = Vec::new();
         let t = Instant::now();
-        let stats = encoder.write_rgb888_frame(&rgb, &mut block);
+        let stats = encoder.write_rgb888_frame(&rgb, &mut block)?;
         t_corevm += t.elapsed();
         std::io::stdout().write_all(&block)?;
         overall_stats += &stats;
@@ -122,7 +122,7 @@ pub fn from_rgb888(
 ) -> anyhow::Result<()> {
     let mut config = video::Config::default();
     config.quantization_level = quantization_level;
-    let mut encoder = video::Encoder::new(width, height, config);
+    let mut encoder = video::Encoder::new(width, height, config)?;
     {
         let mut buf = Vec::new();
         encoder.start(&mut buf);
@@ -145,7 +145,7 @@ pub fn from_rgb888(
             Err(e) => return Err(e.into()),
         }
         let mut block = Vec::new();
-        let stats = encoder.write_rgb888_frame(&frame, &mut block);
+        let stats = encoder.write_rgb888_frame(&frame, &mut block)?;
         std::io::stdout().write_all(&block)?;
         overall_stats += &stats;
         total_frames += 1;
