@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use core::num::NonZero;
 use corevm_codec::video;
 

@@ -1,7 +1,7 @@
 //! Video codec.
 
 use crate::{
-    Input, Output, errors, rans,
+    Input, Output, errors_enum, rans,
     rans::{WordBuffer, WordStack},
     timer_finish, timer_start,
 };
@@ -365,7 +365,8 @@ impl Checkpoint {
     }
 }
 
-errors! {
+errors_enum! {
+    Error "Video codec error"
     (InvalidVideoStream "Invalid video stream")
     (OutOfMemory "Out of memory")
 }
@@ -374,25 +375,6 @@ errors! {
 impl From<alloc::collections::TryReserveError> for OutOfMemory {
     fn from(_: alloc::collections::TryReserveError) -> OutOfMemory {
         OutOfMemory
-    }
-}
-
-/// Video codec error.
-#[derive(Debug)]
-pub enum Error {
-    InvalidVideoStream,
-    OutOfMemory,
-}
-
-impl From<InvalidVideoStream> for Error {
-    fn from(_: InvalidVideoStream) -> Error {
-        Error::InvalidVideoStream
-    }
-}
-
-impl From<OutOfMemory> for Error {
-    fn from(_: OutOfMemory) -> Error {
-        Error::OutOfMemory
     }
 }
 
