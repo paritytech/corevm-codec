@@ -23,10 +23,8 @@ macro_rules! errors {
             #[derive(Debug)]
             pub struct $error;
 
-            #[cfg(feature = "std")]
-            impl std::error::Error for $error {}
+            impl core::error::Error for $error {}
 
-            #[cfg(feature = "std")]
             impl core::fmt::Display for $error {
                 fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                     f.write_str($description)

@@ -292,7 +292,7 @@ mod tests {
             header,
             &mut buffer.reader(),
             &mut decoder_samples,
-            &mut Tables::default(),
+            &mut Tables::new().unwrap(),
         )?;
         Ok(currents(&decoder_samples))
     }

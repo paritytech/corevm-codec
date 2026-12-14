@@ -1,11 +1,10 @@
-use alloc::vec;
 use alloc::vec::Vec;
 use core::num::NonZero;
 
 use super::yuv_to_rgb;
 use crate::{
     ToUsize,
-    video::{Sample, quantize},
+    video::{OutOfMemory, Sample, quantize},
 };
 
 #[derive(Clone)]
@@ -18,16 +17,19 @@ pub struct Yuv420pFrame {
 }
 
 impl Yuv420pFrame {
-    pub fn new(width: NonZero<u16>, height: NonZero<u16>) -> Self {
+    pub fn new(width: NonZero<u16>, height: NonZero<u16>) -> Result<Self, OutOfMemory> {
         let (y_len, uv_len, uv_width, uv_height) = yuv420p_dimensions(width, height);
-        let data = vec![Sample::default(); y_len.to_usize() + 2 * uv_len.to_usize()];
-        Self {
+        let data_len = y_len.to_usize() + 2 * uv_len.to_usize();
+        let mut data = Vec::new();
+        data.try_reserve_exact(data_len)?;
+        data.resize(data_len, Sample::default());
+        Ok(Self {
             data,
             y_len,
             uv_len,
             uv_width,
             uv_height,
-        }
+        })
     }
 
     /// Returns _Y_, _U_, _V_ as mutable slices.

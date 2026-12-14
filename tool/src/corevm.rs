@@ -19,7 +19,7 @@ pub fn from_quake(
     let mut t_corevm = Duration::ZERO;
     let mut config = video::Config::default();
     config.quantization_level = quantization_level;
-    let mut encoder = video::Encoder::new(width, height, config);
+    let mut encoder = video::Encoder::new(width, height, config).unwrap();
     {
         let mut buf = Vec::new();
         encoder.start(&mut buf);
@@ -122,7 +122,7 @@ pub fn from_rgb888(
 ) -> anyhow::Result<()> {
     let mut config = video::Config::default();
     config.quantization_level = quantization_level;
-    let mut encoder = video::Encoder::new(width, height, config);
+    let mut encoder = video::Encoder::new(width, height, config).unwrap();
     {
         let mut buf = Vec::new();
         encoder.start(&mut buf);

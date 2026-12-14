@@ -121,7 +121,7 @@ fn encode_and_decode(case: &VideoCase, frames: &[Vec<u8>]) -> (Vec<u8>, Vec<u8>)
     config.chroma_subsampling = case.chroma_subsampling;
     config.raw = case.raw;
     let mut encoded = Vec::new();
-    let mut encoder = video::Encoder::new(width, height, config);
+    let mut encoder = video::Encoder::new(width, height, config).unwrap();
     encoder.start(&mut encoded);
     for frame in frames {
         encoder.write_rgb888_frame(frame, &mut encoded);

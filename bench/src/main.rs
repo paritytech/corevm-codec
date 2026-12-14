@@ -30,7 +30,7 @@ fn transcode_corevm(width: NonZero<u16>, height: NonZero<u16>) -> usize {
     let mut config = video::Config::default();
     config.quantization_level = 4;
     let mut buf = Vec::new();
-    let mut encoder = video::Encoder::new(width, height, config);
+    let mut encoder = video::Encoder::new(width, height, config).unwrap();
     encoder.start(&mut buf);
     for frame in QUAKE_FRAMES.chunks_exact(usize::from(width.get()) * usize::from(height.get()) * 3)
     {

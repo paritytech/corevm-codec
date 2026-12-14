@@ -10,7 +10,8 @@
 //! expensive under PolkaVM gas metering.
 
 use crate::errors;
-use alloc::{boxed::Box, vec, vec::Vec};
+use crate::video::OutOfMemory;
+use alloc::{boxed::Box, vec::Vec};
 use jam_codec::{Compact, Decode, Encode};
 
 mod bitset;
@@ -359,14 +360,17 @@ pub struct DecoderTables<const TABLES: usize> {
     slots: Box<[[u32; SUM_FREQ as usize]; TABLES]>,
 }
 
-impl<const TABLES: usize> Default for DecoderTables<TABLES> {
-    fn default() -> Self {
-        Self {
-            slots: vec![[0; SUM_FREQ as usize]; TABLES]
+impl<const TABLES: usize> DecoderTables<TABLES> {
+    pub fn new() -> Result<Self, OutOfMemory> {
+        let mut slots: Vec<[u32; SUM_FREQ as usize]> = Vec::new();
+        slots.try_reserve_exact(TABLES)?;
+        slots.resize(TABLES, [0; SUM_FREQ as usize]);
+        Ok(Self {
+            slots: slots
                 .into_boxed_slice()
                 .try_into()
                 .expect("invalid table count"),
-        }
+        })
     }
 }
 
@@ -378,10 +382,12 @@ impl<const TABLES: usize> DecoderTables<TABLES> {
                 let frequency = table.freqs[symbol];
                 let (run, rest) = slots.split_at_mut(usize::from(frequency));
                 let mut entry = symbol as u32 | (u32::from(frequency - 1) << SLOT_FREQUENCY_OFFSET);
-                // Fill eight slots per iteration to reduce the number of branches.
+                // Fill eight slots per iteration to reduce the number of
+                // branches.
                 //
-                // For a symbol with frequency `SUM_FREQ`, the last `wrapping_add`
-                // overflows. The overflowed value is never stored in a slot.
+                // For a symbol with frequency `SUM_FREQ`, the last
+                // `wrapping_add` overflows. The overflowed
+                // value is never stored in a slot.
                 let (chunks, remainder) = run.as_chunks_mut::<8>();
                 for chunk in chunks {
                     for slot in chunk {
@@ -535,6 +541,7 @@ impl<const TABLES: usize> Decode for StreamHeader<TABLES> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
     use alloc::vec::Vec;
     use proptest::prelude::*;
 
@@ -552,7 +559,7 @@ mod tests {
             &header,
             &mut buffer.reader(),
             &mut decoded,
-            &mut DecoderTables::default(),
+            &mut DecoderTables::new().unwrap(),
         )
         .unwrap();
         assert_eq!(input, decoded.as_slice());
