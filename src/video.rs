@@ -143,6 +143,25 @@ impl Encoder {
         }
     }
 
+    /// Returns video frame width.
+    pub fn width(&self) -> NonZero<u16> {
+        self.width
+    }
+
+    /// Returns video frame height.
+    pub fn height(&self) -> NonZero<u16> {
+        self.height
+    }
+
+    /// Returns video codec configuration.
+    pub fn config(&self) -> Config {
+        Config {
+            quantization_level: self.quant,
+            chroma_subsampling: self.frame.chroma_subsampling(),
+            raw: self.frame.raw(),
+        }
+    }
+
     /// Encode RGB888 frame and append the resulting bytes to the output.
     pub fn write_rgb888_frame(&mut self, rgb_frame: &[u8], output: &mut impl Output) -> Stats {
         assert_eq!(
@@ -413,6 +432,15 @@ impl Decoder {
     /// Returns video frame height.
     pub fn height(&self) -> NonZero<u16> {
         self.height
+    }
+
+    /// Returns video codec configuration.
+    pub fn config(&self) -> Config {
+        Config {
+            quantization_level: self.quant,
+            chroma_subsampling: self.frame.chroma_subsampling(),
+            raw: self.frame.raw(),
+        }
     }
 
     /// Decode next frame as RGB888.
