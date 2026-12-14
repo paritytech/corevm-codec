@@ -9,8 +9,9 @@
 //! The hot loops avoid divisions and data-dependent branches, because both are
 //! expensive under PolkaVM gas metering.
 
+use crate::OutOfMemory;
 use crate::errors;
-use crate::video::OutOfMemory;
+use crate::errors_enum;
 use alloc::{boxed::Box, vec::Vec};
 use jam_codec::{Compact, Decode, Encode};
 
@@ -315,27 +316,34 @@ impl<const TABLES: usize> Encoder<TABLES> {
         items: &[T],
         words: &mut WordStack,
         symbol: impl Fn(&T) -> (usize, u8),
-    ) {
+    ) -> Result<(), OutOfMemory> {
         let (pairs, last) = items.as_chunks::<2>();
         words.write_window(|window| {
             if let [item] = last {
                 self.push(symbol(item), window);
             }
-        });
+        })?;
         for window_pairs in pairs.rchunks(WINDOW_LEN / 2) {
             words.write_window(|window| {
                 for [item0, item1] in window_pairs.iter().rev() {
                     self.push(symbol(item1), window);
                     self.push(symbol(item0), window);
                 }
-            });
+            })?;
         }
+        Ok(())
     }
 
     /// Returns the final state, which is always less than `2^32`.
     pub fn state(&self) -> u32 {
         self.state as u32
     }
+}
+
+errors_enum! {
+    Error "rANS stream error"
+    (InvalidRansStream)
+    (OutOfMemory)
 }
 
 errors! {
@@ -346,6 +354,13 @@ errors! {
 impl From<jam_codec::Error> for InvalidRansStream {
     fn from(_: jam_codec::Error) -> InvalidRansStream {
         InvalidRansStream
+    }
+}
+
+#[doc(hidden)]
+impl From<jam_codec::Error> for Error {
+    fn from(_: jam_codec::Error) -> Self {
+        Error::InvalidRansStream
     }
 }
 
@@ -483,13 +498,18 @@ impl<'a, const TABLES: usize> Decoder<'a, TABLES> {
     }
 }
 
-pub fn encode(input: &[u8], words: &mut WordStack, header: &mut Vec<u8>) {
+pub fn encode(
+    input: &[u8],
+    words: &mut WordStack,
+    header: &mut Vec<u8>,
+) -> Result<(), OutOfMemory> {
     let tables = [FrequencyTable::new(symbol_frequencies(input))];
     let mut encoder = Encoder::default();
     encoder.reset(&tables);
     let start = words.len();
-    encoder.push_all(input, words, |symbol| (0, *symbol));
+    encoder.push_all(input, words, |symbol| (0, *symbol))?;
     encode_stream_header(encoder.state(), words.len() - start, &tables, header);
+    Ok(())
 }
 
 pub fn decode(
@@ -548,7 +568,7 @@ mod tests {
     fn assert_round_trip(input: &[u8]) {
         let mut words = WordStack::default();
         let mut encoded_header = Vec::new();
-        encode(input, &mut words, &mut encoded_header);
+        encode(input, &mut words, &mut encoded_header).unwrap();
         let header = StreamHeader::decode(&mut &encoded_header[..]).unwrap();
         let mut buffer = WordBuffer::default();
         buffer

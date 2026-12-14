@@ -9,9 +9,11 @@ extern crate alloc;
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+mod error;
 mod io;
 mod util;
 
+use self::error::*;
 use self::util::*;
 
 #[doc(hidden)]

@@ -16,69 +16,6 @@ impl ToUsize for u64 {
     }
 }
 
-macro_rules! errors {
-    ($(($error: ident $description: literal))+) => {
-        $(
-            #[doc = $description]
-            #[derive(Debug)]
-            pub struct $error;
-
-            impl core::error::Error for $error {}
-
-            impl core::fmt::Display for $error {
-                fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                    f.write_str($description)
-                }
-            }
-        )+
-    };
-}
-
-pub(crate) use errors;
-
-macro_rules! errors_enum {
-    ($enum: ident $enum_description: literal $(($error: ident $description: literal))+) => {
-        #[doc = $enum_description]
-        #[derive(Debug)]
-        pub enum $enum {
-            $($error,)+
-        }
-
-        impl core::error::Error for $enum {}
-
-        impl core::fmt::Display for $enum {
-            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                let s = match self {
-                    $($enum::$error => $description,)+
-                };
-                f.write_str(s)
-            }
-        }
-
-        $(
-            #[doc = $description]
-            #[derive(Debug)]
-            pub struct $error;
-
-            impl core::error::Error for $error {}
-
-            impl core::fmt::Display for $error {
-                fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                    f.write_str($description)
-                }
-            }
-
-            impl From<$error> for $enum {
-                fn from(_: $error) -> $enum {
-                    $enum::$error
-                }
-            }
-        )+
-    };
-}
-
-pub(crate) use errors_enum;
-
 #[cfg(all(feature = "stats", feature = "std"))]
 pub struct Timer {
     pub start: std::time::Instant,

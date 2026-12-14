@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use core::num::NonZero;
 
 use super::yuv_to_rgb;
-use crate::{ToUsize, video::OutOfMemory, video::Sample};
+use crate::{OutOfMemory, ToUsize, video::Sample};
 
 #[derive(Clone)]
 pub struct Yuv444pFrame {
@@ -15,7 +15,7 @@ pub struct Yuv444pFrame {
 impl Yuv444pFrame {
     pub fn new(width: NonZero<u16>, height: NonZero<u16>) -> Result<Self, OutOfMemory> {
         let len = u32::from(width.get()) * u32::from(height.get());
-        let data_len = 3 * len.to_usize();
+        let data_len = 3_usize.checked_mul(len.to_usize()).ok_or(OutOfMemory)?;
         let mut data = Vec::new();
         data.try_reserve_exact(data_len)?;
         data.resize(data_len, Sample::default());

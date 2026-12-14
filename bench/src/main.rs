@@ -34,7 +34,9 @@ fn transcode_corevm(width: NonZero<u16>, height: NonZero<u16>) -> usize {
     encoder.start(&mut buf);
     for frame in QUAKE_FRAMES.chunks_exact(usize::from(width.get()) * usize::from(height.get()) * 3)
     {
-        encoder.write_rgb888_frame(frame, &mut buf);
+        encoder
+            .write_rgb888_frame(frame, &mut buf)
+            .expect("Memory allocation error");
     }
     encoder.finish(&mut buf);
     buf.len()

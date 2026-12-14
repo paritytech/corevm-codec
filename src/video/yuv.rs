@@ -1,4 +1,5 @@
-use crate::video::{OutOfMemory, Sample};
+use crate::OutOfMemory;
+use crate::video::Sample;
 use alloc::vec::Vec;
 use core::num::NonZero;
 

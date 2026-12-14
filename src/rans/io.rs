@@ -3,7 +3,9 @@
 //! The hot loops access the words through fixed-size windows of `WINDOW_LEN`
 //! words, so the bounds check runs once per window instead of once per symbol.
 
+use super::Error;
 use super::InvalidRansStream;
+use crate::OutOfMemory;
 use alloc::vec::Vec;
 
 pub const WINDOW_LEN: usize = 128;
@@ -23,21 +25,22 @@ struct Words {
 }
 
 impl Words {
-    fn with_capacity(capacity: usize) -> Self {
-        Self {
-            buffer: Vec::with_capacity(capacity),
-            len: 0,
-        }
+    fn with_capacity(capacity: usize) -> Result<Self, OutOfMemory> {
+        let mut buffer = Vec::new();
+        buffer.try_reserve(capacity)?;
+        Ok(Self { buffer, len: 0 })
     }
 
     fn as_slice(&self) -> &[Word] {
         &self.buffer[..self.len]
     }
 
-    fn grow(&mut self, min_len: usize) {
+    fn grow(&mut self, min_len: usize) -> Result<(), OutOfMemory> {
         if self.buffer.len() < min_len {
+            self.buffer.try_reserve(min_len - self.buffer.len())?;
             self.buffer.resize(min_len, 0);
         }
+        Ok(())
     }
 }
 
@@ -46,8 +49,8 @@ impl Words {
 pub struct WordStack(Words);
 
 impl WordStack {
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self(Words::with_capacity(capacity))
+    pub fn with_capacity(capacity: usize) -> Result<Self, OutOfMemory> {
+        Ok(Self(Words::with_capacity(capacity)?))
     }
 
     pub fn len(&self) -> usize {
@@ -70,9 +73,12 @@ impl WordStack {
         words_as_bytes(self.as_slice())
     }
 
-    pub(super) fn write_window<R>(&mut self, write: impl FnOnce(&mut WordWindow<'_>) -> R) -> R {
+    pub(super) fn write_window<R>(
+        &mut self,
+        write: impl FnOnce(&mut WordWindow<'_>) -> R,
+    ) -> Result<R, OutOfMemory> {
         let words = &mut self.0;
-        words.grow(words.len + WINDOW_LEN);
+        words.grow(words.len + WINDOW_LEN)?;
         let mut window = WordWindow {
             words: (&mut words.buffer[words.len..][..WINDOW_LEN])
                 .try_into()
@@ -82,7 +88,7 @@ impl WordStack {
         let result = write(&mut window);
         debug_assert!(window.len <= WINDOW_LEN);
         words.len += window.len;
-        result
+        Ok(result)
     }
 }
 
@@ -118,15 +124,15 @@ impl WordBuffer {
         &mut self,
         input: &mut impl jam_codec::Input,
         word_count: usize,
-    ) -> Result<(), InvalidRansStream> {
+    ) -> Result<(), Error> {
         if let Some(remaining_len) = input.remaining_len()?
             && remaining_len / size_of::<Word>() < word_count
         {
-            return Err(InvalidRansStream);
+            return Err(Error::InvalidRansStream);
         }
         let words = &mut self.0;
         words.len = WINDOW_LEN + word_count;
-        words.grow(words.len);
+        words.grow(words.len)?;
         input.read(words_as_bytes_mut(&mut words.buffer[WINDOW_LEN..words.len]))?;
         Ok(())
     }

@@ -126,7 +126,7 @@ fn encode_and_decode(case: &VideoCase, frames: &[Vec<u8>]) -> (Vec<u8>, Vec<u8>)
     let mut encoder = video::Encoder::new(width, height, config).unwrap();
     encoder.start(&mut encoded);
     for frame in frames {
-        encoder.write_rgb888_frame(frame, &mut encoded);
+        encoder.write_rgb888_frame(frame, &mut encoded).unwrap();
     }
     encoder.finish(&mut encoded);
     let mut input = &encoded[..];
